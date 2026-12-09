@@ -247,9 +247,51 @@ $options = [
 $dynamodb->remove(1201, $options);
 ```
 
+### Batch operations
+
+`putBatch()` writes several items and `removeBatch()` removes several keys with
+[BatchWriteItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html).
+They take the same options as `put()` and `remove()`.
+
+```php
+<?php
+use ByJG\AnyDataset\NoSql\Enum\DynamoDbAttributeType;
+use ByJG\AnyDataset\NoSql\Factory;
+use ByJG\AnyDataset\NoSql\KeyValueDocument;
+
+$dynamodb = Factory::getInstance('dynamodb://....');
+
+$options = [
+    "KeyName" => "id",
+    "Types" => [
+        "id" => DynamoDbAttributeType::Number,
+        "message" => DynamoDbAttributeType::String
+    ]
+];
+
+$dynamodb->putBatch(
+    [
+        new KeyValueDocument(1201, ["message" => "No Vacant Areas"]),
+        new KeyValueDocument(1202, ["message" => "Executive overflow"]),
+    ],
+    $options
+);
+
+$dynamodb->removeBatch([1201, 1202], $options);
+```
+
+- DynamoDB accepts up to 25 requests per call: longer lists are sent in chunks of 25.
+- The items DynamoDB returns as `UnprocessedItems` are sent again, waiting a little longer each time, up to
+  5 times. If some are still unprocessed, a `RuntimeException` is thrown; the chunks sent before were written.
+- Both methods return the `Aws\Result` of each `BatchWriteItem` call.
+- A batch is not a transaction, and the same key cannot appear twice in one chunk (DynamoDB rejects the request).
+
 ## Querying Data
 
 To get a list of objects, you need to use either `KeyConditions` (for queries on the primary key) or `ScanFilter` (for scanning the entire table) in the options array.
+
+The options are sent to DynamoDB as they are (`Query` or `Scan` request). `getIterator()` does not use `Types`:
+each value is decoded from the type DynamoDB returns with it.
 
 ### Query using KeyConditions
 
@@ -261,7 +303,7 @@ use ByJG\AnyDataset\NoSql\Factory;
 $dynamodb = Factory::getInstance('dynamodb://....');
 
 $options = [
-   "TableName" => "mytable", // Table name is required
+   "TableName" => "mytable", // Optional: the table of the connection string by default
    "KeyConditions" => [
        "id" => [
            "AttributeValueList" => [
@@ -269,12 +311,6 @@ $options = [
            ],
            "ComparisonOperator" => "EQ"
        ]
-   ],
-   "Types" => [
-       "id" => DynamoDbAttributeType::Number,
-       "time" => DynamoDbAttributeType::Number,
-       "error" => DynamoDbAttributeType::String,
-       "message" => DynamoDbAttributeType::String
    ]
 ];
 
@@ -296,7 +332,7 @@ use ByJG\AnyDataset\NoSql\Factory;
 $dynamodb = Factory::getInstance('dynamodb://....');
 
 $options = [
-   "TableName" => "mytable", // Table name is required 
+   "TableName" => "mytable", // Optional: the table of the connection string by default
    "ScanFilter" => [
        "error" => [
            "AttributeValueList" => [
@@ -304,12 +340,6 @@ $options = [
            ],
            "ComparisonOperator" => "EQ"
        ]
-   ],
-   "Types" => [
-       "id" => DynamoDbAttributeType::Number,
-       "time" => DynamoDbAttributeType::Number,
-       "error" => DynamoDbAttributeType::String,
-       "message" => DynamoDbAttributeType::String
    ]
 ];
 
@@ -489,8 +519,8 @@ with complex types.
 
 ## Further Reading
 
-- [AWS SDK for PHP - DynamoDB Documentation](https://docs.aws.amazon.com/aws-sdk-php/v2/guide/service-dynamodb.html)
-- [DynamoDB Client API Reference](https://docs.aws.amazon.com/aws-sdk-php/v2/api/class-Aws.DynamoDb.DynamoDbClient.html)
+- [AWS SDK for PHP - DynamoDB Documentation](https://docs.aws.amazon.com/sdk-for-php/v3/developer-guide/dynamodb-examples.html)
+- [DynamoDB Client API Reference](https://docs.aws.amazon.com/aws-sdk-php/v3/api/class-Aws.DynamoDb.DynamoDbClient.html)
 
 ----
 [Open source ByJG](http://opensource.byjg.com)

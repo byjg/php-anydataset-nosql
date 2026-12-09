@@ -189,6 +189,34 @@ $s3 = \ByJG\AnyDataset\NoSql\Factory::getInstance('s3://....');
 $s3->rename("old_key_name", "new_key_name");
 ```
 
+### Batch operations
+
+`putBatch()` stores several objects and `removeBatch()` removes several keys.
+
+```php
+<?php
+use ByJG\AnyDataset\NoSql\Factory;
+use ByJG\AnyDataset\NoSql\KeyValueDocument;
+
+$s3 = Factory::getInstance('s3://....');
+
+$s3->putBatch([
+    new KeyValueDocument("object_1", "value 1"),
+    new KeyValueDocument("object_2", "value 2"),
+]);
+
+$s3->removeBatch(["object_1", "object_2"]);
+```
+
+- S3 has no batch put: `putBatch()` calls `put()` for each document, one after the other, with the same options.
+  It returns the `Aws\Result` of each `PutObject` call.
+- `removeBatch()` uses [DeleteObjects](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html),
+  1000 keys per request (the S3 limit). The options are added to each `DeleteObjects` request.
+  It returns the `Aws\Result` of each call.
+- If S3 could not delete some keys, `removeBatch()` throws a `RuntimeException` listing them with the S3 error code.
+  The keys of the requests sent before, and the other keys of the same request, were deleted.
+- A batch is not a transaction.
+
 ## Further Reading
 
 - [AWS SDK for PHP - S3 Documentation](https://docs.aws.amazon.com/sdk-for-php/v3/developer-guide/s3-examples.html)
