@@ -5,6 +5,7 @@ namespace Tests;
 use ByJG\AnyDataset\NoSql\AwsDynamoDbDriver;
 use ByJG\AnyDataset\NoSql\Enum\DynamoDbAttributeType;
 use ByJG\AnyDataset\NoSql\Factory;
+use ByJG\AnyDataset\NoSql\KeyValueDocument;
 use Override;
 use PHPUnit\Framework\TestCase;
 
@@ -229,5 +230,60 @@ class AwsDynamoDbDriverTest extends TestCase
         $this->assertFalse($iterator->exists());
         $this->assertNull($iterator->first());
         $this->assertSame([], $iterator->toArray());
+    }
+
+    public function testPutBatchMoreThan25Items()
+    {
+        $options = [
+            'KeyName' => 'id',
+            'TableName' => $this->testTable,
+            'Types' => [
+                'id' => DynamoDbAttributeType::Number,
+                'Name' => DynamoDbAttributeType::String,
+                'Active' => DynamoDbAttributeType::Boolean,
+            ]
+        ];
+
+        // 60 items: BatchWriteItem accepts at most 25 per request, so this needs three requests
+        $documents = [];
+        for ($i = 1; $i <= 60; $i++) {
+            $documents[] = new KeyValueDocument((string)$i, ["Name" => "Name $i", "Active" => $i % 2 === 0]);
+        }
+
+        $this->object->putBatch($documents, $options);
+
+        for ($i = 1; $i <= 60; $i++) {
+            $this->assertEquals(
+                ["id" => $i, "Name" => "Name $i", "Active" => $i % 2 === 0],
+                $this->object->get($i, $options),
+                "Record $i was not written"
+            );
+        }
+    }
+
+    public function testRemoveBatch()
+    {
+        $options = [
+            'KeyName' => 'id',
+            'TableName' => $this->testTable,
+            'Types' => [
+                'id' => DynamoDbAttributeType::Number,
+                'Name' => DynamoDbAttributeType::String,
+            ]
+        ];
+
+        for ($i = 1; $i <= 30; $i++) {
+            $this->object->put($i, ["Name" => "Name $i"], $options);
+        }
+
+        // Remove 27 keys (more than one request); 28 to 30 must stay
+        $this->object->removeBatch(range(1, 27), $options);
+
+        for ($i = 1; $i <= 27; $i++) {
+            $this->assertFalse($this->object->has($i, $options), "Record $i was not removed");
+        }
+        for ($i = 28; $i <= 30; $i++) {
+            $this->assertEquals(["id" => $i, "Name" => "Name $i"], $this->object->get($i, $options));
+        }
     }
 }

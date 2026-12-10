@@ -1,8 +1,5 @@
 # Changelog - Version 7.0
 
-> **Status: in development.** This document tracks changes landing on the `7.0` branch.
-> Nothing here is released yet, and the contents may still change.
-
 ## Breaking Changes
 
 ### Enum cases renamed to PascalCase
@@ -51,6 +48,16 @@ current page is in memory. Before, every page was loaded into an array and wrapp
 it with `foreach` for a large result; `toArray()` still loads all the rows. The return type is still
 `GenericIterator`.
 
+## New Features
+
+- `AwsDynamoDbDriver::putBatch()` and `removeBatch()` are implemented with `BatchWriteItem`. Before, they
+  did nothing and returned `null`. The items are sent 25 per request; the `UnprocessedItems` are sent
+  again up to 5 times, then a `RuntimeException` is thrown. Both return the `Aws\Result` of each request.
+- `AwsS3Driver::putBatch()` and `removeBatch()` are implemented. Before, they did nothing and returned `null`.
+  `putBatch()` calls `put()` for each document (S3 has no batch put). `removeBatch()` uses `DeleteObjects`,
+  1000 keys per request, and throws a `RuntimeException` listing the keys S3 could not delete. Both return the
+  `Aws\Result` of each request.
+
 ## Bug Fixes
 
 - `AwsDynamoDbDriver::getIterator()`: an item converted to `null` is skipped; before, it threw a `TypeError`.
@@ -84,9 +91,6 @@ it with `foreach` for a large result; `toArray()` still loads all the rows. The 
 - `byjg/cache-engine` is no longer required (see `KeyValueCacheEngine` removed above).
 - `byjg/serializer` is now `^7.0`.
 - `byjg/webrequest` is now `^7.0`.
-
-While 7.0 is unreleased these resolve to `7.0.x-dev` from each component's
-`7.0` branch, via `minimum-stability: dev` with `prefer-stable: true`.
 
 ## Toolchain
 

@@ -22,7 +22,7 @@ The implementation supports:
 - S3-Like Storage (key/value)
 - Cloudflare KV (key/value)
 
-Anydataset is an agnostic data source abstraction layer in PHP. See more about Anydataset [here](https://opensource.byjg.com/php/anydataset).
+Anydataset is an agnostic data source abstraction layer in PHP. See more about Anydataset [here](https://opensource.byjg.com/docs/php/anydataset).
 
 ## Why
 

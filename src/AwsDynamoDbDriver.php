@@ -13,10 +13,21 @@ use ByJG\XmlUtil\Exception\FileException;
 use ByJG\XmlUtil\Exception\XmlUtilException;
 use InvalidArgumentException;
 use Override;
+use RuntimeException;
 
 class AwsDynamoDbDriver implements KeyValueInterface, RegistrableInterface
 {
     use AwsCredentialsTrait;
+
+    /**
+     * BatchWriteItem accepts at most 25 put/delete requests per call.
+     */
+    protected const BATCH_SIZE = 25;
+
+    /**
+     * How many times the UnprocessedItems of a batch are sent again before giving up.
+     */
+    protected const BATCH_MAX_RETRIES = 5;
 
     /**
      * @var DynamoDbClient
@@ -325,26 +336,10 @@ class AwsDynamoDbDriver implements KeyValueInterface, RegistrableInterface
     #[Override]
     public function get(string|int|object $key, array $options = []): ?array
     {
-        $this->validateOptions($options);
-
-        $keyArr = $this->prepareToSend(
-            [
-                $options["KeyName"] => $key
-            ],
-            $options
-        );
-
-        // Use the table name from options if provided, or fall back to the class property
-        $tableName = $options['TableName'] ?? $this->table;
-        
-        if (empty($tableName)) {
-            throw new InvalidArgumentException("TableName must be provided in options or in the connection string");
-        }
-
         $data = [
             'ConsistentRead' => true,
-            'TableName' => $tableName,
-            'Key'       => $keyArr
+            'TableName' => $this->getTableNameFromOptions($options),
+            'Key'       => $this->prepareKey($key, $options)
         ];
 
         $result = $this->dynamoDbClient->getItem($data);
@@ -361,70 +356,44 @@ class AwsDynamoDbDriver implements KeyValueInterface, RegistrableInterface
     #[Override]
     public function put(string|int|object $key, mixed $value, array $options = []): Result
     {
-        if (is_object($value)) {
-            $value = Serialize::from($value)->toArray();
-        }
-
-        $this->validateOptions($options);
-
-        // Add the key to the value array if it doesn't exist
-        if (is_array($value) && !isset($value[$options["KeyName"]])) {
-            $value[$options["KeyName"]] = $key;
-        }
-        
-        // Prepare the data for DynamoDB format
-        $value = $this->prepareToSend($value, $options);
-        
-        // Use the table name from options if provided, or fall back to the class property
-        $tableName = $options['TableName'] ?? $this->table;
-        
-        if (empty($tableName)) {
-            throw new InvalidArgumentException("TableName must be provided in options or in the connection string");
-        }
-
         $data = [
-            'TableName' => $tableName,
-            'Item' => $value
+            'TableName' => $this->getTableNameFromOptions($options),
+            'Item' => $this->prepareItem($key, $value, $options)
         ];
 
         return $this->dynamoDbClient->putItem($data);
     }
 
     /**
+     * Puts the documents with BatchWriteItem, 25 per request.
+     *
      * @param KeyValueDocument[] $keyValueArray
-     * @param array $options
-     * @return mixed
+     * @param array $options The same options as put()
+     * @return Result[] The BatchWriteItem results
+     * @throws RuntimeException When DynamoDB still returns UnprocessedItems after the retries
      */
     #[Override]
-    public function putBatch(array $keyValueArray, array $options = []): mixed
+    public function putBatch(array $keyValueArray, array $options = []): array
     {
-        // TODO: Implement putBatch() method.
-        return null;
+        $requests = [];
+        foreach ($keyValueArray as $document) {
+            $requests[] = [
+                'PutRequest' => [
+                    'Item' => $this->prepareItem($document->getKey(), $document->getValue(), $options)
+                ]
+            ];
+        }
+
+        return $this->batchWrite($this->getTableNameFromOptions($options), $requests);
     }
 
     #[Override]
     public function remove(string|int|object $key, array $options = []): Result
     {
-        $this->validateOptions($options);
-
-        $keyArr = $this->prepareToSend(
-            [
-                $options["KeyName"] => $key
-            ],
-            $options
-        );
-
-        // Use the table name from options if provided, or fall back to the class property
-        $tableName = $options['TableName'] ?? $this->table;
-        
-        if (empty($tableName)) {
-            throw new InvalidArgumentException("TableName must be provided in options or in the connection string");
-        }
-
         $data = [
             'ConsistentRead' => true,
-            'TableName' => $tableName,
-            'Key'       => $keyArr
+            'TableName' => $this->getTableNameFromOptions($options),
+            'Key'       => $this->prepareKey($key, $options)
         ];
 
         return $this->dynamoDbClient->deleteItem($data);
@@ -437,15 +406,105 @@ class AwsDynamoDbDriver implements KeyValueInterface, RegistrableInterface
     }
 
     /**
-     * @param object[] $keys
-     * @param array $options
-     * @return mixed
+     * Removes the keys with BatchWriteItem, 25 per request.
+     *
+     * @param array<string|int|object> $keys
+     * @param array $options The same options as remove()
+     * @return Result[] The BatchWriteItem results
+     * @throws RuntimeException When DynamoDB still returns UnprocessedItems after the retries
      */
     #[Override]
-    public function removeBatch(array $keys, array $options = []): mixed
+    public function removeBatch(array $keys, array $options = []): array
     {
-        // TODO: Implement removeBatch() method.
-        return null;
+        $requests = [];
+        foreach ($keys as $key) {
+            $requests[] = [
+                'DeleteRequest' => [
+                    'Key' => $this->prepareKey($key, $options)
+                ]
+            ];
+        }
+
+        return $this->batchWrite($this->getTableNameFromOptions($options), $requests);
+    }
+
+    /**
+     * Sends the requests in chunks of 25 and sends the UnprocessedItems again (with a growing wait)
+     * up to BATCH_MAX_RETRIES times.
+     *
+     * @param string $tableName
+     * @param array $requests PutRequest/DeleteRequest entries
+     * @return Result[]
+     */
+    protected function batchWrite(string $tableName, array $requests): array
+    {
+        $results = [];
+        foreach (array_chunk($requests, self::BATCH_SIZE) as $chunk) {
+            $pending = [$tableName => $chunk];
+            for ($retry = 0; !empty($pending); $retry++) {
+                if ($retry > self::BATCH_MAX_RETRIES) {
+                    throw new RuntimeException(
+                        "DynamoDB did not process " . count($pending[$tableName] ?? []) . " item(s) of the batch after " . self::BATCH_MAX_RETRIES . " retries"
+                    );
+                }
+                if ($retry > 0) {
+                    usleep(50000 * (2 ** $retry));
+                }
+                $result = $this->dynamoDbClient->batchWriteItem(['RequestItems' => $pending]);
+                $results[] = $result;
+                $pending = $result['UnprocessedItems'] ?? [];
+            }
+        }
+        return $results;
+    }
+
+    /**
+     * The key in DynamoDB format: [KeyName => [type => value]]
+     */
+    protected function prepareKey(string|int|object $key, array $options): array
+    {
+        $this->validateOptions($options);
+
+        return $this->prepareToSend(
+            [
+                $options["KeyName"] => $key
+            ],
+            $options
+        );
+    }
+
+    /**
+     * The item in DynamoDB format. The key is added to the value when it is not there.
+     */
+    protected function prepareItem(string|int|object $key, mixed $value, array $options): array
+    {
+        if (is_object($value)) {
+            $value = Serialize::from($value)->toArray();
+        }
+
+        $this->validateOptions($options);
+
+        // Add the key to the value array if it doesn't exist
+        if (is_array($value) && !isset($value[$options["KeyName"]])) {
+            $value[$options["KeyName"]] = $key;
+        }
+
+        // Prepare the data for DynamoDB format
+        return $this->prepareToSend($value, $options);
+    }
+
+    /**
+     * Use the table name from options if provided, or fall back to the connection string
+     */
+    protected function getTableNameFromOptions(array $options): string
+    {
+        $tableName = $options['TableName'] ?? $this->table;
+
+        if (empty($tableName) || !is_string($tableName)) {
+            throw new InvalidArgumentException("TableName must be provided in options or in the connection string");
+        }
+
+        return $tableName;
     }
 
     public function getTablename(): array|string|null

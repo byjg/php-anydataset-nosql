@@ -9,6 +9,7 @@ use ByJG\AnyDataset\Core\AnyDataset;
 use ByJG\AnyDataset\Core\GenericIterator;
 use ByJG\Util\Uri;
 use Override;
+use RuntimeException;
 
 class AwsS3Driver implements KeyValueInterface, RegistrableInterface
 {
@@ -19,6 +20,11 @@ class AwsS3Driver implements KeyValueInterface, RegistrableInterface
     const PARAM_USE_ACCELERATE_ENDPOINT = 'use_accelerate_endpoint';
     const PARAM_USE_PATH_STYLE_ENDPOINT = 'use_path_style_endpoint';
     const PARAM_DISABLE_MULTIREGION_ACCESS_POINTS = 'disable_multiregion_access_points';
+
+    /**
+     * DeleteObjects accepts at most 1000 keys per call.
+     */
+    protected const BATCH_SIZE = 1000;
 
     /**
      * @var S3Client
@@ -194,27 +200,57 @@ class AwsS3Driver implements KeyValueInterface, RegistrableInterface
     }
 
     /**
+     * Puts the documents one by one with put(): S3 has no batch put.
+     *
      * @param KeyValueDocument[] $keyValueArray
-     * @param array $options
-     * @return mixed
+     * @param array $options The same options as put()
+     * @return Result[] The PutObject results
      */
     #[Override]
-    public function putBatch(array $keyValueArray, array $options = []): mixed
+    public function putBatch(array $keyValueArray, array $options = []): array
     {
-        // TODO: Implement putBatch() method.
-        return null;
+        $results = [];
+        foreach ($keyValueArray as $document) {
+            $results[] = $this->put($document->getKey(), $document->getValue(), $options);
+        }
+        return $results;
     }
 
     /**
-     * @param object[] $keys
-     * @param array $options
-     * @return mixed
+     * Removes the keys with DeleteObjects, 1000 per request.
+     *
+     * @param array<string|int|object> $keys
+     * @param array $options Extra DeleteObjects parameters
+     * @return Result[] The DeleteObjects results
+     * @throws RuntimeException When S3 could not delete some of the keys
      */
     #[Override]
-    public function removeBatch(array $keys, array $options = []): mixed
+    public function removeBatch(array $keys, array $options = []): array
     {
-        // TODO: Implement removeBatch() method.
-        return null;
+        $results = [];
+        foreach (array_chunk($keys, static::BATCH_SIZE) as $chunk) {
+            $data = array_merge(
+                [
+                    'Bucket' => $this->bucket,
+                    'Delete' => [
+                        'Objects' => array_map(fn($key) => ['Key' => $key], $chunk),
+                    ],
+                ],
+                $options
+            );
+
+            $result = $this->s3Client->deleteObjects($data);
+            $results[] = $result;
+
+            if (!empty($result['Errors'])) {
+                $failed = array_map(
+                    fn(array $error) => ($error['Key'] ?? '') . ' (' . ($error['Code'] ?? '') . ': ' . ($error['Message'] ?? '') . ')',
+                    $result['Errors']
+                );
+                throw new RuntimeException("S3 could not delete the key(s): " . implode(', ', $failed));
+            }
+        }
+        return $results;
     }
 
     public function client(): S3Client
